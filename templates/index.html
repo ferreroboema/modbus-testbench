@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modbus TCP Test Bench</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Modbus TCP Test Bench</h1>
+  <span class="sub">pymodbus server + client &middot; stateless (nothing saved)</span>
+  <span id="global-msg"></span>
+</header>
+
+<main>
+  <!-- ============================== HELP ============================== -->
+  <section class="panel help" id="help-panel">
+    <details open>
+      <summary>Help &amp; quick start</summary>
+      <p class="help-intro">
+        This page has two independent tools: a <strong>server simulator</strong> (acts as a
+        Modbus TCP device/slave) and a <strong>client</strong> (acts as a Modbus TCP master).
+        Everything is generic and stateless &mdash; fields return to defaults on reload.
+      </p>
+      <div class="help-grid">
+        <div>
+          <h3>Test the simulator from this page</h3>
+          <ol>
+            <li>In <strong>Server</strong>, set a bind address/port (<code>0.0.0.0:502</code> default) and click <strong>Start server</strong>.</li>
+            <li>Pick a block tab, set <strong>Start address</strong> and <strong>Count</strong>, click <strong>Load</strong>, edit the cells and click <strong>Write changes</strong>.</li>
+            <li>In <strong>Client</strong>, set <strong>Host</strong> to the address the server is reachable at: use <code>127.0.0.1</code> <em>only</em> when the client runs on this same PC and the server is bound to <code>0.0.0.0</code> or <code>127.0.0.1</code>. If the server is bound to a specific interface, use that IP. Enter the same <strong>Port</strong>, Function <strong>3 &ndash; Read Holding Registers</strong>, the start address/count you wrote, then click <strong>Read once</strong> or <strong>Start polling</strong>.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Simulate a device for another master</h3>
+          <ol>
+            <li>Start the <strong>Server</strong> on the interface the master can reach (<code>0.0.0.0</code> listens on all adapters) and open that port in Windows Firewall for <code>python.exe</code> if needed.</li>
+            <li>Write the values the master should read into the right block (holding registers, input registers, coils or discrete inputs).</li>
+            <li>Point the external master/PLC at this PC's IP and port (and the unit ID it expects). Writes from the master update the tables immediately.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Poll or write to an external device</h3>
+          <ol>
+            <li>In <strong>Client</strong>, enter the target device's <strong>Host</strong> (its actual IP or hostname &mdash; <code>127.0.0.1</code> only if the target runs on this same PC), <strong>Port</strong>, <strong>Unit ID</strong>, <strong>Function</strong>, <strong>Start address</strong>, <strong>Count</strong>, <strong>Interval</strong> and <strong>Timeout</strong>.</li>
+            <li><strong>Read once</strong> sends one request; <strong>Start polling</strong> / <strong>Stop polling</strong> repeat it. Results appear below the controls with OK/Fail counters.</li>
+            <li>To write, use the <strong>Write FC</strong> row (FC5/6/15/16). It uses the same Host / Port / Unit ID / Timeout fields.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Addresses &amp; values</h3>
+          <ul>
+            <li>All addresses are <strong>0-based protocol offsets</strong>: holding register <code>40001</code> is address <code>0</code>, <code>40601</code> is <code>600</code>; coil <code>00001</code> / discrete input <code>10001</code> is address <code>0</code>.</li>
+            <li>Register cells accept decimal, negative int16 (shown as 0..65535 after write) or <code>0x</code> hex; coils/discrete inputs use checkboxes.</li>
+            <li>Client write values: decimal or <code>0x</code> hex, comma-separated for multiple writes; coils use <code>0</code>/<code>1</code>.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Limits &amp; behaviour</h3>
+          <ul>
+            <li>FC3/FC4 reads: up to <strong>125</strong> registers. FC1/FC2 reads: up to <strong>2000</strong> bits. FC16 writes: up to <strong>123</strong> registers. FC15 writes: up to <strong>1968</strong> bits.</li>
+            <li>Server block sizes default to 1024 each and can be changed under <strong>Block sizes</strong> before starting.</li>
+            <li>Server writes while stopped are queued and applied on the next start. Starting a server zeroes its blocks first.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Troubleshooting</h3>
+          <ul>
+            <li><strong>Port 502 busy / access denied:</strong> use a high port (e.g. <code>15020</code>) on both the server and client, or stop the program using 502.</li>
+            <li><strong>Cannot connect:</strong> verify IP, port and firewall, and that the target unit ID, function code and address range are supported.</li>
+            <li><strong>Values reset:</strong> expected &mdash; nothing is saved; reloading or restarting the app restores defaults and zeroed blocks.</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- ============================== SERVER ============================== -->
+  <section class="panel" id="server-panel">
+    <div class="panel-head">
+      <h2>Server (Slave Simulator)</h2>
+      <span id="srv-state" class="pill stopped">stopped</span>
+      <span id="srv-pending" class="msg"></span>
+    </div>
+
+    <div class="row">
+      <label class="field">Bind address
+        <input type="text" id="srv-bind" class="wide" value="0.0.0.0">
+      </label>
+      <label class="field">Port
+        <input type="number" id="srv-port" value="502" min="1" max="65535">
+      </label>
+      <button id="srv-start" class="primary">Start server</button>
+      <button id="srv-stop" disabled>Stop server</button>
+      <span id="srv-msg" class="msg"></span>
+    </div>
+
+    <details>
+      <summary>Block sizes</summary>
+      <div class="row">
+        <label class="field">Holding regs (hr) <input type="number" id="srv-size-hr" value="1024" min="1" max="65536"></label>
+        <label class="field">Input regs (ir) <input type="number" id="srv-size-ir" value="1024" min="1" max="65536"></label>
+        <label class="field">Coils (co) <input type="number" id="srv-size-co" value="1024" min="1" max="65536"></label>
+        <label class="field">Discrete inputs (di) <input type="number" id="srv-size-di" value="1024" min="1" max="65536"></label>
+      </div>
+    </details>
+
+    <div class="row">
+      <button id="srv-clear" class="danger">Clear all blocks</button>
+    </div>
+
+    <div class="tabs" id="srv-tabs">
+      <button class="tab active" data-type="hr">Holding registers</button>
+      <button class="tab" data-type="ir">Input registers</button>
+      <button class="tab" data-type="co">Coils</button>
+      <button class="tab" data-type="di">Discrete inputs</button>
+    </div>
+
+    <div class="row">
+      <label class="field">Start address
+        <input type="number" id="srv-startaddr" value="0" min="0" max="65535">
+      </label>
+      <label class="field">Count
+        <input type="number" id="srv-count" value="32" min="1" max="500">
+      </label>
+      <button id="srv-load">Load</button>
+      <button id="srv-write" class="primary">Write changes</button>
+      <span id="srv-grid-msg" class="msg"></span>
+    </div>
+
+    <div class="grid-wrap">
+      <table id="srv-table">
+        <thead><tr><th>Address</th><th>Value (dec / 0x hex)</th><th>Hex</th></tr></thead>
+        <tbody id="srv-tbody"><tr><td colspan="3" class="empty">Start the server or load a range to see values.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================== CLIENT ============================== -->
+  <section class="panel" id="client-panel">
+    <div class="panel-head">
+      <h2>Client (Master Poller)</h2>
+      <span id="cli-state" class="pill stopped">stopped</span>
+      <span id="cli-stats" class="msg"></span>
+    </div>
+
+    <div class="row">
+      <label class="field">Host
+        <input type="text" id="cli-host" class="wide" value="127.0.0.1" placeholder="target IP or hostname" title="IP or hostname of the target Modbus TCP device. Use 127.0.0.1 only for a server running on this same PC.">
+      </label>
+      <label class="field">Port
+        <input type="number" id="cli-port" value="502" min="1" max="65535">
+      </label>
+      <label class="field">Unit ID
+        <input type="number" id="cli-unit" value="1" min="0" max="255">
+      </label>
+      <label class="field">Function
+        <select id="cli-fc">
+          <option value="3">3 – Read Holding Registers</option>
+          <option value="4">4 – Read Input Registers</option>
+          <option value="1">1 – Read Coils</option>
+          <option value="2">2 – Read Discrete Inputs</option>
+        </select>
+      </label>
+      <label class="field">Start address
+        <input type="number" id="cli-address" value="0" min="0" max="65535">
+      </label>
+      <label class="field">Count
+        <input type="number" id="cli-count" value="12" min="1" max="125">
+      </label>
+      <label class="field">Interval (ms)
+        <input type="number" id="cli-interval" value="1000" min="50">
+      </label>
+      <label class="field">Timeout (s)
+        <input type="number" id="cli-timeout" value="2" min="0.1" max="60" step="0.1">
+      </label>
+    </div>
+
+    <div class="row">
+      <button id="cli-read">Read once</button>
+      <button id="cli-start" class="primary">Start polling</button>
+      <button id="cli-stop" disabled>Stop polling</button>
+      <span id="cli-msg" class="msg"></span>
+    </div>
+
+    <div class="row">
+      <label class="field">Write FC
+        <select id="cli-wfc">
+          <option value="6">6 – Write Single Register</option>
+          <option value="16">16 – Write Multiple Registers</option>
+          <option value="5">5 – Write Single Coil</option>
+          <option value="15">15 – Write Multiple Coils</option>
+        </select>
+      </label>
+      <label class="field">Address
+        <input type="number" id="cli-waddr" value="0" min="0" max="65535">
+      </label>
+      <label class="field">Values (comma separated; regs dec or 0x hex; coils 0/1)
+        <input type="text" id="cli-wvalues" class="wide" value="0">
+      </label>
+      <button id="cli-write">Write</button>
+      <span id="cli-wmsg" class="msg"></span>
+    </div>
+
+    <div class="row"><strong>Raw values</strong> <span id="cli-result-meta" class="msg"></span></div>
+    <div class="grid-wrap">
+      <table>
+        <thead><tr><th>Address</th><th>Value</th><th>Hex</th></tr></thead>
+        <tbody id="cli-raw-tbody"><tr><td colspan="3" class="empty">No result yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
